@@ -43,14 +43,14 @@ jobs:
           source=Path('webapp/nah-iso15189-suite/assets/app.js')
           out=Path('NAH-LabSuite-Bulk-Evidence-v1.58.95-JS-Overlay-QA.zip')
           info="""NAH LabSuite ISO 15189 multiple-file evidence uploader - QA
-THIS ZIP IS NOT A COMPLETE WORDPRESS PLUGIN.
-Replace assets/app.js only on an independently backed-up plugin with matching source.
-Update PHP plugin version and Service Worker cache version; clear browser/PWA caches.
-Existing /records/{id}/evidence endpoint is used ONE FILE PER REQUEST.
-No WordPress site, Google Drive or database changes are performed by this archive.
-For a full safe plugin ZIP, run the matching APPlY_TO_WEB_PLUGIN.py builder
-on the currently installed original plugin ZIP (v1.58.90-1.58.94).
-"""
+          THIS ZIP IS NOT A COMPLETE WORDPRESS PLUGIN.
+          Replace assets/app.js only on an independently backed-up plugin with matching source.
+          Update PHP plugin version and Service Worker cache version; clear browser/PWA caches.
+          Existing /records/{id}/evidence endpoint is used ONE FILE PER REQUEST.
+          No WordPress site, Google Drive or database changes are performed by this archive.
+          For a full safe plugin ZIP, run the matching APPlY_TO_WEB_PLUGIN.py builder
+          on the currently installed original plugin ZIP (v1.58.90-1.58.94).
+          """
           with ZipFile(out,'w',ZIP_DEFLATED,compresslevel=8) as z:
             z.write(source,'nah-iso15189-suite_/assets/app.js')
             z.writestr('README-INSTALL.txt',info)
