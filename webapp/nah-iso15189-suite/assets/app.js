@@ -704,8 +704,146 @@ async function progressReportHtml(r){const rows=await api(`records/${r.id}/progr
 function wireProgressReport(r){$('#progressReportForm')?.addEventListener('submit',async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.currentTarget).entries());try{await api(`records/${r.id}/progress-reports`,{method:'POST',json:data});toast('Đã cập nhật tiến độ');await refreshDrawer(r.id);await refreshBootstrapLight()}catch(err){toast(err.message,'err')}})}
 function commentsHtml(r){const list=(r.comments||[]).map(c=>`<div class="comment"><strong>${esc(c.user_name||'Người dùng')}</strong><span class="meta"> · ${esc(c.created_at)}</span><p>${esc(c.comment)}</p></div>`).join('')||'<div class="note">Chưa có trao đổi cho hồ sơ hoặc công việc này.</div>';return `<div class="comment-list">${list}</div>${hasCap('comment')?`<div class="section-title">Trao đổi mới</div><form id="commentForm"><div class="field"><textarea name="comment" required placeholder="Nhập nội dung trao đổi, cập nhật tiến độ hoặc yêu cầu xử lý…"></textarea></div><div class="form-actions"><button class="btn primary">Gửi trao đổi</button></div></form>`:''}`}
 function wireComments(r){$('#commentForm')?.addEventListener('submit',async e=>{e.preventDefault();const text=e.currentTarget.comment.value.trim();if(!text)return;try{await api(`records/${r.id}/comments`,{method:'POST',json:{comment:text}});toast('Đã gửi trao đổi');await refreshDrawer(r.id);await refreshBootstrapLight()}catch(err){toast(err.message,'err')}})}
-function evidenceHtml(r){const list=(r.evidence||[]).map(e=>`<div class="evidence"><div><strong>${esc(e.title)}</strong><div class="meta">${esc(e.uploaded_by_name||'')} · ${esc(e.mime_type||'')}</div></div><a class="btn small" href="${esc(e.drive_url||'#')}" target="_blank" rel="noopener">Mở Drive ↗</a></div>`).join('')||'<div class="note">Chưa có bằng chứng Google Drive cho bản ghi này.</div>';return `<div class="evidence-list">${list}</div>${hasCap('upload')?`<div class="section-title">Tải bằng chứng mới</div><form id="evidenceForm"><div class="field"><input type="file" name="file" required></div><div class="form-actions"><button class="btn primary">Tải lên Google Drive</button></div></form>`:''}`}
-function wireEvidence(r){$('#evidenceForm')?.addEventListener('submit',async e=>{e.preventDefault();const file=e.currentTarget.file.files[0];if(!file)return;const fd=new FormData();fd.append('file',file);try{await api(`records/${r.id}/evidence`,{method:'POST',body:fd});toast('Đã tải bằng chứng lên Google Drive');await refreshDrawer(r.id)}catch(err){toast(err.message,'err')}})}
+/* NAH LabSuite: select many evidence files once, save each through the existing
+ * permission-checked /records/{id}/evidence endpoint. No new API or DB schema. */
+function evidenceHtml(r){
+ const list=(r.evidence||[]).map(e=>`<div class="evidence"><div><strong>${esc(e.title)}</strong><div class="meta">${esc(e.uploaded_by_name||'')} · ${esc(e.mime_type||'')}</div></div><a class="btn small" href="${esc(e.drive_url||'#')}" target="_blank" rel="noopener">Mở Drive ↗</a></div>`).join('')||'<div class="note">Chưa có minh chứng Google Drive cho hồ sơ này.</div>';
+ return `<div class="evidence-list">${list}</div>${hasCap('upload')?`
+ <div class="section-title">Tải minh chứng / tài liệu liên quan</div>
+ <form id="evidenceForm" data-record-id="${Number(r.id)}">
+   <div class="field"><label for="nahBulkEvidenceFiles">Chọn nhiều tệp trong một lần</label>
+     <input id="nahBulkEvidenceFiles" name="file" type="file" multiple
+       accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.txt,.png,.jpg,.jpeg,.tif,.tiff,.zip"
+       aria-describedby="nahBulkEvidenceHelp"></div>
+   <div class="note" id="nahBulkEvidenceHelp">Có thể chọn nhiều tệp hoặc kéo thả vào khu vực bên dưới. Mỗi tệp được kiểm tra và lưu riêng; tệp lỗi không làm mất các tệp đã tải thành công.</div>
+   <div class="nah-bulk-drop" id="nahBulkEvidenceDrop" tabindex="0">Thả tệp tại đây hoặc sử dụng nút chọn tệp ở trên</div>
+   <div id="nahBulkEvidenceSummary" class="nah-bulk-summary" aria-live="polite">Chưa chọn tệp.</div>
+   <progress id="nahBulkEvidenceProgress" max="1" value="0" aria-label="Số tệp đã xử lý" hidden></progress>
+   <ol class="nah-bulk-queue" id="nahBulkEvidenceQueue" aria-label="Danh sách tệp đã chọn"></ol>
+   <div class="form-actions nah-bulk-actions">
+     <button class="btn primary" type="submit" id="nahBulkEvidenceSubmit">Tải tất cả tệp lên Google Drive</button>
+     <button class="btn" type="button" id="nahBulkEvidenceStop" hidden>Dừng sau tệp hiện tại</button>
+     <button class="btn" type="button" id="nahBulkEvidenceRetry" hidden>Thử lại tệp lỗi</button>
+     <button class="btn" type="button" id="nahBulkEvidenceRefresh" hidden>Cập nhật danh sách minh chứng</button>
+   </div>
+ </form>`:''}`;
+}
+function wireEvidence(r){
+ const form=$('#evidenceForm'); if(!form)return;
+ const recordId=Number(form.dataset.recordId);
+ if(!Number.isInteger(recordId)||recordId<1||recordId!==Number(r.id))return;
+ const input=$('#nahBulkEvidenceFiles'),drop=$('#nahBulkEvidenceDrop');
+ const list=$('#nahBulkEvidenceQueue'),summary=$('#nahBulkEvidenceSummary'),bar=$('#nahBulkEvidenceProgress');
+ const start=$('#nahBulkEvidenceSubmit'),stopButton=$('#nahBulkEvidenceStop');
+ const retryButton=$('#nahBulkEvidenceRetry'),refreshButton=$('#nahBulkEvidenceRefresh');
+ const tasks=[];let running=false,stopAfterCurrent=false;
+ const MAX_BATCH=100;
+ const limitText='Tối đa 100 tệp mỗi đợt. Có thể tải thêm đợt tiếp theo.';
+ const guardUnload=e=>{if(!running)return;e.preventDefault();e.returnValue='Tệp đang được tải lên; rời trang sẽ gián đoạn quá trình.';};
+ const formatSize=n=>humanSize(n);
+ const key=f=>[f.name,f.size,f.lastModified].join('\u0000');
+ if(!document.getElementById('nahEvidenceBatchStyle')){
+  const style=document.createElement('style');style.id='nahEvidenceBatchStyle';
+  style.textContent=`
+  .nah-bulk-drop{margin:10px 0;padding:18px 14px;text-align:center;border:1.5px dashed var(--line,#c4d8d2);border-radius:11px;background:rgba(24,153,112,.045);color:var(--muted,#64746d)}
+  .nah-bulk-drop.dragging{border-color:#11a77c;background:rgba(24,153,112,.12)}
+  .nah-bulk-summary{margin:10px 0;font-weight:600;font-size:13px}
+  #nahBulkEvidenceProgress{display:block;width:100%;height:10px;margin:10px 0;accent-color:#13a878}
+  #nahBulkEvidenceProgress[hidden]{display:none}
+  .nah-bulk-queue{padding:0;margin:8px 0 14px;list-style:none;max-height:320px;overflow:auto}
+  .nah-bulk-queue li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;border-bottom:1px solid var(--line,#dce8e5);padding:10px 3px;align-items:center}
+  .nah-bulk-queue li .file-name{overflow-wrap:anywhere;font-weight:600;font-size:13px}
+  .nah-bulk-queue li .file-meta{font-size:12px;color:var(--muted,#667a73);margin-top:3px}
+  .nah-bulk-queue li .file-meta.error{color:#b24f31}
+  .nah-bulk-queue li .file-meta.done{color:#14805d}
+  .nah-bulk-queue li button{min-height:37px}
+  .nah-bulk-actions{display:flex;flex-wrap:wrap;gap:8px}
+  @media(max-width:520px){.nah-bulk-actions .btn{flex:1 1 44%;min-height:45px;white-space:normal;word-break:normal;overflow-wrap:normal}}`;
+  document.head.appendChild(style);
+ }
+ function draw(){
+  if(!form.isConnected)return;
+  const complete=tasks.filter(t=>t.status==='done').length;
+  const errors=tasks.filter(t=>t.status==='error').length;
+  const pending=tasks.filter(t=>t.status==='pending').length;
+  const uploading=tasks.filter(t=>t.status==='uploading').length;
+  summary.textContent=tasks.length?`${tasks.length} tệp · ${complete} thành công · ${errors} lỗi · ${pending+uploading} chưa hoàn tất`:'Chưa chọn tệp.';
+  bar.hidden=!tasks.length;bar.max=Math.max(1,tasks.length);bar.value=complete+errors;
+  list.replaceChildren();
+  tasks.forEach((job,i)=>{
+    const li=document.createElement('li'),info=document.createElement('div'),label=document.createElement('div'),meta=document.createElement('div');
+    label.className='file-name';label.textContent=job.file.name;
+    meta.className='file-meta '+(job.status==='done'?'done':job.status==='error'?'error':'');
+    const states={pending:'Chờ tải',uploading:'Đang tải lên…',done:'Đã lưu trên Google Drive',error:'Lỗi tải lên'};
+    meta.textContent=`${formatSize(job.file.size)} · ${states[job.status]||job.status}${job.error?' — '+job.error:''}`;
+    info.append(label,meta);li.append(info);
+    if(!running&&job.status!=='done'){
+      const remove=document.createElement('button');remove.type='button';remove.className='btn small';remove.textContent='Bỏ';remove.setAttribute('aria-label','Bỏ '+job.file.name);
+      remove.addEventListener('click',()=>{tasks.splice(i,1);draw();});li.append(remove);
+    }
+    list.append(li);
+  });
+  input.disabled=running;
+  start.disabled=running||!pending;
+  start.textContent=running?'Đang tải tài liệu…':'Tải tất cả tệp lên Google Drive';
+  stopButton.hidden=!running;stopButton.disabled=!running||stopAfterCurrent;
+  retryButton.hidden=running||!errors;
+  refreshButton.hidden=running||!complete;
+ }
+ function addFiles(fileList){
+  if(running){toast('Đợt tải lên đang thực hiện. Thêm tệp sau khi hoàn tất.','err');return;}
+  let skipped=0;const unique=new Set(tasks.map(t=>key(t.file)));
+  for(const file of Array.from(fileList||[])){
+    if(tasks.length>=MAX_BATCH){toast(limitText,'err');break;}
+    if(!file||!file.name||!Number.isFinite(file.size)){skipped++;continue;}
+    const k=key(file);if(unique.has(k)){skipped++;continue;}
+    unique.add(k);tasks.push({file,status:'pending',error:''});
+  }
+  if(skipped)toast(`${skipped} tệp trùng hoặc không hợp lệ đã được bỏ qua.`);
+  input.value='';draw();
+ }
+ input.addEventListener('change',e=>addFiles(e.target.files));
+ for(const name of ['dragenter','dragover'])drop.addEventListener(name,e=>{e.preventDefault();if(!running)drop.classList.add('dragging');});
+ for(const name of ['dragleave','drop'])drop.addEventListener(name,e=>{e.preventDefault();drop.classList.remove('dragging');});
+ drop.addEventListener('drop',e=>addFiles(e.dataTransfer?.files));
+ drop.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();input.click();}});
+ stopButton.addEventListener('click',()=>{stopAfterCurrent=true;stopButton.disabled=true;summary.textContent='Sẽ dừng sau tệp hiện tại.';});
+ retryButton.addEventListener('click',()=>{for(const task of tasks)if(task.status==='error'){task.status='pending';task.error='';}draw();form.requestSubmit(start);});
+ refreshButton.addEventListener('click',()=>{if(!running&&state.current?.id===recordId)refreshDrawer(recordId);});
+ form.addEventListener('submit',async e=>{
+   e.preventDefault();e.stopImmediatePropagation();
+   if(running)return;
+   const queue=tasks.filter(t=>t.status==='pending');
+   if(!queue.length){toast('Hãy chọn ít nhất một tệp chưa được tải lên.','err');return;}
+   running=true;stopAfterCurrent=false;window.addEventListener('beforeunload',guardUnload);draw();
+   let newlySaved=0;
+   try{
+     for(const task of tasks){
+       if(stopAfterCurrent)break;
+       if(task.status!=='pending')continue;
+       task.status='uploading';task.error='';draw();
+       const body=new FormData();body.append('file',task.file,task.file.name);
+       try{
+         const response=await api(`records/${recordId}/evidence`,{method:'POST',body,timeoutMs:240000});
+         if(!response||response.success===false||response.uploaded===false||response.confirmed===false){throw new Error('Máy chủ chưa xác nhận tệp đã lưu.');}
+         task.status='done';newlySaved++;
+       }catch(error){task.status='error';task.error=String(error?.message||'Không thể tải tệp lên.');}
+       draw();
+     }
+   }finally{
+     running=false;window.removeEventListener('beforeunload',guardUnload);draw();
+   }
+   const errors=tasks.filter(t=>t.status==='error').length;
+   if(newlySaved){
+     toast(`Đã tải thành công ${newlySaved} tệp minh chứng.`);
+     if(!errors&&!tasks.some(t=>t.status==='pending')&&state.current?.id===recordId&&state.drawerTab==='evidence'){
+       await refreshDrawer(recordId);return;
+     }
+   }
+   if(errors)toast(`${errors} tệp chưa tải được. Có thể thử lại từng đợt; kiểm tra Drive trước khi thử lại nếu kết nối bị ngắt.`,'err');
+ });
+ draw();
+}
 async function refreshDrawer(id){const r=await api(`records/${id}?_ts=${Date.now()}`,{cache:'no-store',noDedupe:true});state.current=r;$('#drawerTitle').textContent=r.title;$('#drawerBody').innerHTML=drawerTabs(r);$$('[data-dtab]').forEach(b=>b.onclick=()=>{state.drawerTab=b.dataset.dtab;renderDrawerTab(r)});await renderDrawerTab(r)}
 async function openRecord(id){try{state.drawerTab='info';const r=await api(`records/${id}`);state.current=r;openDrawer(r.title,r.module,drawerTabs(r));$$('[data-dtab]').forEach(b=>b.onclick=()=>{state.drawerTab=b.dataset.dtab;renderDrawerTab(r)});await renderDrawerTab(r)}catch(e){toast(e.message,'err')}}
 function newRecord(){const module=state.module;if(!canManage(module))return toast('Tài khoản không có quyền tạo bản ghi trong chức năng này.','err');state.drawerTab='info';openDrawer('Tạo mới',module,recordInfoHtml(module));wireRecordForm(module)}
