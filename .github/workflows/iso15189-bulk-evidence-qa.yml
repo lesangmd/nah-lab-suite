@@ -1,0 +1,64 @@
+name: NAH ISO 15189 bulk evidence uploader QA
+on:
+  push:
+    branches: [feature/iso15189-bulk-evidence-v1.58.95-qa]
+    paths:
+      - 'webapp/nah-iso15189-suite/assets/app.js'
+      - '.github/workflows/iso15189-bulk-evidence-qa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify JavaScript syntax and uploader contract
+        run: |
+          node --check webapp/nah-iso15189-suite/assets/app.js
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('webapp/nah-iso15189-suite/assets/app.js').read_text()
+          a=s.index('function evidenceHtml(r){')
+          b=s.index('async function refreshDrawer(id){',a)
+          x=s[a:b]
+          assert x.count('function evidenceHtml(r){')==1
+          assert x.count('function wireEvidence(r){')==1
+          assert 'multiple' in x and 'nahBulkEvidenceQueue' in x
+          assert "records/${recordId}/evidence" in x
+          assert "fd.append('file',file)" not in x
+          assert "body.append('file',task.file,task.file.name)" in x
+          assert 'stopAfterCurrent' in x and 'retryButton' in x
+          print('PASS: multi-select, serial per-record API, retry, stop control, unique queue')
+          PY
+      - name: Package complete Web JS overlay
+        shell: python
+        run: |
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_DEFLATED
+          import hashlib
+          source=Path('webapp/nah-iso15189-suite/assets/app.js')
+          out=Path('NAH-LabSuite-Bulk-Evidence-v1.58.95-JS-Overlay-QA.zip')
+          info="""NAH LabSuite ISO 15189 multiple-file evidence uploader - QA
+THIS ZIP IS NOT A COMPLETE WORDPRESS PLUGIN.
+Replace assets/app.js only on an independently backed-up plugin with matching source.
+Update PHP plugin version and Service Worker cache version; clear browser/PWA caches.
+Existing /records/{id}/evidence endpoint is used ONE FILE PER REQUEST.
+No WordPress site, Google Drive or database changes are performed by this archive.
+For a full safe plugin ZIP, run the matching APPlY_TO_WEB_PLUGIN.py builder
+on the currently installed original plugin ZIP (v1.58.90-1.58.94).
+"""
+          with ZipFile(out,'w',ZIP_DEFLATED,compresslevel=8) as z:
+            z.write(source,'nah-iso15189-suite_/assets/app.js')
+            z.writestr('README-INSTALL.txt',info)
+            z.writestr('APP-JS-SHA256.txt',hashlib.sha256(source.read_bytes()).hexdigest()+'  app.js\n')
+          assert ZipFile(out).testzip() is None
+          print(out,out.stat().st_size)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NAH-LabSuite-Bulk-Evidence-v1.58.95-JS-Overlay-QA
+          path: NAH-LabSuite-Bulk-Evidence-v1.58.95-JS-Overlay-QA.zip
+          retention-days: 30
