@@ -1,0 +1,12 @@
+LIBRARY KERNEL32.dll
+EXPORTS
+ExitProcess
+GetEnvironmentVariableW
+CreateDirectoryW
+CreateFileW
+WriteFile
+FlushFileBuffers
+CloseHandle
+GetSystemDirectoryW
+lstrcpyW
+lstrcatW
